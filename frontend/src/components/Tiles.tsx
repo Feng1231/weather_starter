@@ -244,6 +244,35 @@ export function AveragesTile({ weather }: WeatherProps) {
   );
 }
 
+const UNAVAILABLE_CONDITIONS = new Set(['Unavailable', 'Not refreshed', 'Unknown']);
+
+export function ConditionTile({ weather }: WeatherProps) {
+  const condition = weather?.condition ?? null;
+  const hasCondition = Boolean(condition) && !UNAVAILABLE_CONDITIONS.has(condition as string);
+  const isFair = hasCondition && condition!.toLowerCase().includes('fair');
+
+  return (
+    <TileShell icon={<CloudIcon className="h-3.5 w-3.5" />} title="Condition">
+      <div className="flex items-center gap-3">
+        {isFair ? (
+          <SunIcon className="h-9 w-9 text-amber-300" />
+        ) : (
+          <CloudIcon className="h-9 w-9 text-white/85" />
+        )}
+        <div className="text-xl font-light leading-tight text-white/95">
+          {hasCondition ? condition : '--'}
+        </div>
+      </div>
+      <p className="mt-3 text-xs leading-snug text-white/70">
+        {weather?.area ? `2-hour forecast for ${weather.area}.` : 'Nearest 2-hour forecast area.'}
+      </p>
+      {weather?.valid_period_text && (
+        <p className="mt-1 text-xs leading-snug text-white/60">{weather.valid_period_text}</p>
+      )}
+    </TileShell>
+  );
+}
+
 export function TileGrid({ weather }: WeatherProps) {
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -254,6 +283,7 @@ export function TileGrid({ weather }: WeatherProps) {
       <PrecipitationTile weather={weather} />
       <HumidityTile weather={weather} />
       <AveragesTile weather={weather} />
+      <ConditionTile weather={weather} />
     </div>
   );
 }

@@ -1,5 +1,15 @@
 export class WeatherProviderError extends Error {}
 
+const RATE_LIMIT_RETRY_DELAYS_MS = [2000, 4000, 6000];
+
+function isRateLimited(error: unknown): boolean {
+  return error instanceof WeatherProviderError && error.message.includes('429');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 interface ForecastPayload {
   code?: number;
   errorMsg?: string;
@@ -182,9 +192,61 @@ export class SingaporeWeatherClient {
 
   async getCurrentWeather(latitude: number, longitude: number): Promise<WeatherSnapshot> {
     const forecastPayload = await this.fetchLatestForecastPayload().catch(() => null);
-    return forecastPayload
+    const base = forecastPayload
       ? this.snapshotFromPayload(forecastPayload, latitude, longitude)
       : this.emptyForecastSnapshot();
+    const readings = await this.fetchCurrentReadings(latitude, longitude);
+    return { ...base, ...readings };
+  }
+
+  private async fetchCurrentReadings(
+    latitude: number,
+    longitude: number,
+  ): Promise<
+    Pick<
+      WeatherSnapshot,
+      | 'temperature_c'
+      | 'humidity_percent'
+      | 'rainfall_mm'
+      | 'wind_speed_knots'
+      | 'wind_direction_degrees'
+      | 'uv_index'
+      | 'psi_twenty_four_hourly'
+      | 'pm25_one_hourly'
+      | 'air_quality_region'
+      | 'forecast_low_c'
+      | 'forecast_high_c'
+      | 'forecast_periods'
+      | 'daily_forecast'
+    >
+  > {
+    const temperature = await settle(() => this.fetchNearestReading('air-temperature', latitude, longitude));
+    const humidity = await settle(() => this.fetchNearestReading('relative-humidity', latitude, longitude));
+    const rainfall = await settle(() => this.fetchNearestReading('rainfall', latitude, longitude));
+    const windSpeed = await settle(() => this.fetchNearestReading('wind-speed', latitude, longitude));
+    const windDirection = await settle(() =>
+      this.fetchNearestReading('wind-direction', latitude, longitude),
+    );
+    const uv = await settle(() => this.fetchUvIndex());
+    const airQuality = await this.fetchAirQuality(latitude, longitude).catch(() => null);
+    const twentyFour = await this.fetchTwentyFourHourForecast(latitude, longitude).catch(() => null);
+    const fourDay = await this.fetchFourDayForecast().catch(() => null);
+
+    return {
+      temperature_c: temperature,
+      humidity_percent: humidity,
+      rainfall_mm: rainfall,
+      wind_speed_knots: windSpeed,
+      wind_direction_degrees: windDirection,
+      uv_index: uv,
+      psi_twenty_four_hourly: airQuality?.psi ?? null,
+      pm25_one_hourly: airQuality?.pm25 ?? null,
+      air_quality_region: airQuality?.region ?? null,
+      forecast_low_c: twentyFour?.low ?? null,
+      forecast_high_c: twentyFour?.high ?? null,
+      forecast_periods: twentyFour?.periods ?? [],
+      daily_forecast: fourDay?.days ?? [],
+    };
   }
 
   async fetchLatestForecastPayload(): Promise<ForecastPayload> {
@@ -341,7 +403,19 @@ export class SingaporeWeatherClient {
     return 'https://api.data.gov.sg';
   }
 
-  private async fetchJson<T>(url: string): Promise<T> {
+  private async fetchJson<T>(url: string, attempt = 0): Promise<T> {
+    try {
+      return await this.fetchJsonOnce<T>(url);
+    } catch (error) {
+      if (attempt < RATE_LIMIT_RETRY_DELAYS_MS.length && isRateLimited(error)) {
+        await sleep(RATE_LIMIT_RETRY_DELAYS_MS[attempt]);
+        return this.fetchJson<T>(url, attempt + 1);
+      }
+      throw error;
+    }
+  }
+
+  private async fetchJsonOnce<T>(url: string): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 8000);
 
@@ -536,6 +610,16 @@ function nearestStation(
   }
 
   return nearest;
+}
+
+async function settle(
+  read: () => Promise<{ value: number | null; timestamp: string | null }>,
+): Promise<number | null> {
+  try {
+    return (await read()).value;
+  } catch {
+    return null;
+  }
 }
 
 function latestTimestamp(timestamps: Array<string | null>): string | null {
